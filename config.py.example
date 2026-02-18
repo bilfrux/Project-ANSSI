@@ -1,0 +1,49 @@
+# ============================================================================
+# CONFIGURATION DU PROJET CVE CERT-FR
+# ============================================================================
+# Ce fichier contient toutes les configurations et constantes du projet
+# INSTRUCTIONS : Copiez ce fichier en config.py et remplissez avec vos valeurs
+
+# --- URLS DES APIS ---
+
+RSS_CERT_FR_URL = "https://www.cert.ssi.gouv.fr/avis/feed/"
+
+RSS_CERT_FR_ALERTES_URL = "https://www.cert.ssi.gouv.fr/alerte/feed/"
+
+MITRE_API_URL = "https://cveawg.mitre.org/api/cve/"
+
+EPSS_API_URL = "https://api.first.org/data/v1/epss?cve="
+
+# --- PATTERN REGEX POUR EXTRACTION CVE ---
+# Pattern pour identifier les CVE au format CVE-YYYY-NNNNN
+CVE_PATTERN = r"CVE-\d{4}-\d{4,7}"
+
+# --- SEUILS DE CRITICITÉ ---
+SEUIL_CVSS_CRITIQUE = 7.0
+
+SEUIL_EPSS_CRITIQUE = 0.2
+
+# --- CONFIGURATION EMAIL ---
+# IMPORTANT : Remplissez avec vos vraies informations
+
+EMAIL_EXPEDITEUR = "votre.email@gmail.com"
+
+# Pour Gmail, utilisez un "App Password" créé dans les paramètres de sécurité
+EMAIL_PASSWORD = "votre_mot_de_passe_app"
+
+SMTP_SERVER = "smtp.gmail.com"
+SMTP_PORT = 587
+
+# Liste des destinataires pour les alertes
+DESTINATAIRES_ALERTES = [
+    "destinataire1@email.com",
+    # Ajouter d'autres emails ici si nécessaire
+]
+
+# --- CONFIGURATION GRAPHIQUES ---
+
+STYLE_GRAPHIQUES = 'seaborn-v0_8-whitegrid'
+
+DPI_GRAPHIQUES = 300
+
+TAILLE_FIGURE = (16, 12)

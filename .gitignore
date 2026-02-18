@@ -1,0 +1,56 @@
+# ============================================================================
+# GITIGNORE POUR PROJET CVE CERT-FR
+# ============================================================================
+
+# Fichiers de configuration avec informations sensibles
+config.py
+
+# Environnements Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Environnements virtuels
+venv/
+env/
+ENV/
+.venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Données générées
+donnees_crees/
+*.csv
+*.png
+*.html
+
+# Fichiers volumineux
+*.mp4
+*.zip
+*.avi
+*.mov
+
+# Fichiers système
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+
+# Variables d'environnement
+.env
+.env.local
