@@ -49,8 +49,8 @@ Modules transverses :
 **Prérequis** : Python 3.9 ou plus récent.
 
 ```bash
-git clone https://github.com/bilfrux/Project-ANSSI.git
-cd Project-ANSSI
+git clone https://github.com/bilfrux/CVE-watch-certfr.git
+cd CVE-watch-certfr
 
 python3 -m venv .venv
 source .venv/bin/activate          # Windows : .venv\Scripts\activate
