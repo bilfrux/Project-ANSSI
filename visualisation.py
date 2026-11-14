@@ -1,439 +1,399 @@
 # ============================================================================
-# MODULE : VISUALISATION COMPLÈTE DES DONNÉES CVE
+# MODULE : VISUALISATION DES DONNÉES CVE
 # ============================================================================
+# Chaque fonction graphique_XX prend le DataFrame préparé et retourne une
+# figure matplotlib (ou None si les données sont insuffisantes). Elles sont
+# utilisées à la fois par main.py et par le notebook.
+
+from datetime import datetime
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from datetime import datetime
-from config import (
-    STYLE_GRAPHIQUES, 
-    DPI_GRAPHIQUES,
-    FORMAT_TIMESTAMP
-)
 
+from config import (
+    STYLE_GRAPHIQUES,
+    DPI_GRAPHIQUES,
+    TAILLE_FIGURE,
+    FORMAT_TIMESTAMP,
+    DOSSIER_SORTIE,
+    SEUIL_CVSS_CRITIQUE,
+    SEUIL_EPSS_CRITIQUE,
+    CRITERE_ALERTE,
+)
+from consolidation import ORDRE_SEVERITE, severite_cvss, charger_csv
+from enrichissement_cve import SEPARATEUR
+
+COULEURS_SEVERITE = {
+    "Critique": "#b71c1c",
+    "Élevée": "#ef6c00",
+    "Moyenne": "#f9a825",
+    "Faible": "#2e7d32",
+    "Aucune": "#9e9e9e",
+}
+
+
+# ==================== PRÉPARATION DES DONNÉES ====================
 
 def configurer_style_graphiques():
-    """Configure le style matplotlib pour tous les graphiques"""
+    """Configure le style matplotlib pour tous les graphiques."""
     plt.style.use(STYLE_GRAPHIQUES)
-    plt.rcParams["figure.figsize"] = (10, 6)
-
-
-def score_cvss(score):
-    """Convertit un score CVSS numérique en niveau de sévérité."""
-    if score in (None, "Non disponible") or pd.isna(score):
-        return "Non disponible"
-    try:
-        score = float(score)
-    except (ValueError, TypeError):
-        return "Non disponible"
-
-    if score >= 9.0:
-        return "Critique"
-    if score >= 7.0:
-        return "Élevée"
-    if score >= 4.0:
-        return "Moyenne"
-    if score >= 0.1:
-        return "Faible"
-    return "Aucune"
-
-
-def top_n_series(s: pd.Series, n=10, other_label="Autres"):
-    """Retourne les n valeurs les plus fréquentes avec un groupe 'Autres'."""
-    s = s.dropna()
-    s = s[s != "Non disponible"]
-    vc = s.value_counts()
-    if len(vc) <= n:
-        return vc
-    head = vc.head(n)
-    tail_sum = vc.iloc[n:].sum()
-    return pd.concat([head, pd.Series({other_label: tail_sum})])
-
-
-def explode_multi_col(df_in: pd.DataFrame, col: str, sep=", "):
-    """Éclate une colonne contenant des valeurs multiples séparées."""
-    tmp = df_in.copy()
-    tmp[col] = tmp[col].fillna("Non disponible").astype(str)
-    tmp = tmp[tmp[col] != "Non disponible"]
-    tmp[col] = tmp[col].str.split(sep)
-    tmp = tmp.explode(col)
-    tmp[col] = tmp[col].astype(str).str.strip()
-    tmp = tmp[(tmp[col] != "") & (tmp[col] != "Non disponible")]
-    return tmp
+    plt.rcParams["figure.figsize"] = TAILLE_FIGURE
 
 
 def preparer_donnees(df_cve):
-    """Prépare et nettoie les données pour les visualisations"""
+    """Garantit les bons types (scores numériques, dates) et recalcule la sévérité."""
     df_plot = df_cve.copy()
-    
-    if 'CVSS_Score_Numeric' not in df_plot.columns:
-        cvss_col = 'CVSS_Score' if 'CVSS_Score' in df_plot.columns else 'Score CVSS'
-        df_plot["CVSS_Score_Numeric"] = pd.to_numeric(
-            df_plot.get(cvss_col, "Non disponible").replace("Non disponible", np.nan), 
-            errors="coerce"
-        )
-    
-    if 'EPSS_Score_Numeric' not in df_plot.columns:
-        epss_col = 'EPSS_Score' if 'EPSS_Score' in df_plot.columns else 'EPSS'
-        df_plot["EPSS_Score_Numeric"] = pd.to_numeric(
-            df_plot.get(epss_col, "Non disponible").replace("Non disponible", np.nan), 
-            errors="coerce"
-        )
-    
-    if 'CVSS_Severity' not in df_plot.columns:
-        sev_col = 'Sévérité CVSS' if 'Sévérité CVSS' in df_plot.columns else None
-        if sev_col and sev_col in df_plot.columns:
-            df_plot['CVSS_Severity'] = df_plot[sev_col]
-        else:
-            df_plot['CVSS_Severity'] = df_plot['CVSS_Score_Numeric'].apply(score_cvss)
-    
-    if 'CWE_ID' not in df_plot.columns:
-        df_plot['CWE_ID'] = df_plot.get('Type CWE', df_plot.get('CWE_ID', 'Non disponible'))
-    
-    # Extraction du Vendor et Product depuis Affected_Products
-    if 'Vendor' not in df_plot.columns and 'Affected_Products' in df_plot.columns:
-        def extract_vendors(products_str):
-            if pd.isna(products_str) or str(products_str) == 'Non disponible':
-                return 'Non disponible'
-            vendors = []
-            for item in str(products_str).split('|'):
-                item = item.strip()
-                if ' - ' in item:
-                    vendor = item.split(' - ')[0].strip()
-                    if vendor and vendor not in vendors:
-                        vendors.append(vendor)
-            return ', '.join(vendors) if vendors else 'Non disponible'
-        
-        df_plot['Vendor'] = df_plot['Affected_Products'].apply(extract_vendors)
-    
-    if 'Product' not in df_plot.columns and 'Affected_Products' in df_plot.columns:
-        def extract_products(products_str):
-            if pd.isna(products_str) or str(products_str) == 'Non disponible':
-                return 'Non disponible'
-            products = []
-            for item in str(products_str).split('|'):
-                item = item.strip()
-                if ' - ' in item:
-                    parts = item.split(' - ')
-                    if len(parts) >= 2:
-                        product = parts[1].split('(')[0].strip()
-                        if product and product not in products:
-                            products.append(product)
-            return ', '.join(products) if products else 'Non disponible'
-        
-        df_plot['Product'] = df_plot['Affected_Products'].apply(extract_products)
-    
-    if 'Affected_Versions' not in df_plot.columns and 'Affected_Products' in df_plot.columns:
-        def extract_versions(products_str):
-            if pd.isna(products_str) or str(products_str) == 'Non disponible':
-                return 'Non disponible'
-            versions = []
-            for item in str(products_str).split('|'):
-                item = item.strip()
-                if '(' in item and ')' in item:
-                    version = item[item.find('(')+1:item.find(')')].strip()
-                    if version and version not in versions and version not in ['0', 'n/a']:
-                        versions.append(version)
-            return ', '.join(versions) if versions else 'Non disponible'
-        
-        df_plot['Affected_Versions'] = df_plot['Affected_Products'].apply(extract_versions)
-    
-    # Ajout d'une colonne Type fictive pour le graphique 12 si elle n'existe pas
-    if 'Type' not in df_plot.columns:
-        df_plot['Type'] = 'Avis'  # Par défaut, mettre "Avis" pour tous
-    
-    if 'CVE_ID' not in df_plot.columns:
-        df_plot['CVE_ID'] = df_plot.get('CVE', 'Non disponible')
-    
-    # Gestion de la date - chercher Date_Collecte au lieu de Date
-    date_col = 'Date_Collecte' if 'Date_Collecte' in df_plot.columns else ('Date' if 'Date' in df_plot.columns else None)
-    if date_col and 'Date_Parsed' not in df_plot.columns:
-        df_plot["Date_Parsed"] = pd.to_datetime(
-            df_plot[date_col], errors="coerce", utc=True
-        )
-        if df_plot["Date_Parsed"].dt.tz is not None:
-            df_plot["Date_Parsed"] = df_plot["Date_Parsed"].dt.tz_convert(None)
-    
+    for colonne in ("CVSS_Score", "EPSS_Score", "EPSS_Percentile"):
+        df_plot[colonne] = pd.to_numeric(df_plot[colonne], errors="coerce")
+    df_plot["Date_Bulletin"] = pd.to_datetime(df_plot["Date_Bulletin"], errors="coerce")
+    df_plot["Severite"] = df_plot["CVSS_Score"].apply(severite_cvss)
     return df_plot
+
+
+def cves_uniques(df_plot):
+    """Une ligne par CVE (les statistiques sur les CVE ne doivent pas compter les doublons)."""
+    return df_plot.drop_duplicates("CVE_ID")
+
+
+def eclater(df_in, colonne, sep=SEPARATEUR):
+    """Éclate une colonne à valeurs multiples (« a | b ») en une ligne par valeur."""
+    tmp = df_in.dropna(subset=[colonne]).copy()
+    tmp[colonne] = tmp[colonne].astype(str).str.split(sep, regex=False)
+    tmp = tmp.explode(colonne)
+    tmp[colonne] = tmp[colonne].str.strip()
+    return tmp[tmp[colonne] != ""]
+
+
+def top_n_series(s, n=10, other_label="Autres"):
+    """Retourne les n valeurs les plus fréquentes, le reste étant regroupé dans 'Autres'."""
+    vc = s.dropna().value_counts()
+    if len(vc) <= n:
+        return vc
+    return pd.concat([vc.head(n), pd.Series({other_label: vc.iloc[n:].sum()})])
+
+
+def masque_critique(df_plot, critere=CRITERE_ALERTE):
+    """Masque booléen des CVE critiques selon les seuils et le critère (ET / OU) de config.py."""
+    cvss_ok = df_plot["CVSS_Score"] >= SEUIL_CVSS_CRITIQUE
+    epss_ok = df_plot["EPSS_Score"] >= SEUIL_EPSS_CRITIQUE
+    return (cvss_ok & epss_ok) if critere.upper() == "ET" else (cvss_ok | epss_ok)
+
+
+def _barres_horizontales(series, titre, xlabel, ylabel):
+    """Diagramme en barres horizontales, la plus grande valeur en haut."""
+    fig, ax = plt.subplots()
+    ax.barh(series.index[::-1], series.values[::-1], edgecolor="black")
+    ax.set(title=titre, xlabel=xlabel, ylabel=ylabel)
+    ax.grid(True, axis="x", alpha=0.3)
+    fig.tight_layout()
+    return fig
 
 
 # ==================== GRAPHIQUES ====================
 
-def graphique_1_histogramme_cvss(df_plot, timestamp):
-    """1) Histogramme des scores CVSS (distribution)"""
-    cvss_vals = df_plot["CVSS_Score_Numeric"].dropna()
-    if len(cvss_vals) > 0:
-        plt.figure()
-        plt.hist(cvss_vals, bins=np.arange(0, 10.5, 0.5), edgecolor="black")
-        plt.title("Histogramme des scores CVSS")
-        plt.xlabel("Score CVSS")
-        plt.ylabel("Nombre de vulnérabilités")
-        plt.grid(True, axis="y", alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_01_histogramme_cvss_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_01_histogramme_cvss(df_plot):
+    """Histogramme des scores CVSS (distribution de la gravité)."""
+    valeurs = cves_uniques(df_plot)["CVSS_Score"].dropna()
+    if valeurs.empty:
+        return None
+    fig, ax = plt.subplots()
+    ax.hist(valeurs, bins=np.arange(0, 10.5, 0.5), edgecolor="black")
+    ax.axvline(SEUIL_CVSS_CRITIQUE, color="red", linestyle="--",
+               label=f"Seuil d'alerte CVSS ({SEUIL_CVSS_CRITIQUE})")
+    ax.set(title=f"Distribution des scores CVSS ({len(valeurs)} CVE)",
+           xlabel="Score CVSS", ylabel="Nombre de CVE")
+    ax.legend()
+    fig.tight_layout()
+    return fig
 
 
-def graphique_2_repartition_severite(df_plot, timestamp):
-    """2) Répartition par sévérité CVSS (bar chart)"""
-    sev_counts = df_plot["CVSS_Severity"].replace("Non disponible", np.nan).dropna().value_counts()
-    if len(sev_counts) > 0:
-        order = ["Critique", "Élevée", "Moyenne", "Faible", "Aucune"]
-        sev_counts = sev_counts.reindex([x for x in order if x in sev_counts.index]).fillna(0)
-        plt.figure()
-        plt.bar(sev_counts.index, sev_counts.values, edgecolor="black")
-        plt.title("Répartition des vulnérabilités par sévérité CVSS")
-        plt.xlabel("Sévérité")
-        plt.ylabel("Nombre de vulnérabilités")
-        plt.grid(True, axis="y", alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_02_severite_cvss_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_02_repartition_severite(df_plot):
+    """Nombre de CVE par niveau de sévérité."""
+    cves = cves_uniques(df_plot)
+    comptes = cves["Severite"].value_counts().reindex(ORDRE_SEVERITE).dropna()
+    if comptes.empty:
+        return None
+    fig, ax = plt.subplots()
+    barres = ax.bar(comptes.index, comptes.values, edgecolor="black",
+                    color=[COULEURS_SEVERITE[s] for s in comptes.index])
+    ax.bar_label(barres, fmt="%d")
+    nb_inconnus = cves["Severite"].isna().sum()
+    ax.set(title=f"Répartition par sévérité CVSS ({nb_inconnus} CVE sans score)",
+           xlabel="Sévérité", ylabel="Nombre de CVE")
+    ax.grid(True, axis="y", alpha=0.3)
+    fig.tight_layout()
+    return fig
 
 
-def graphique_3_diagramme_cwe(df_plot, timestamp):
-    """3) Diagramme circulaire des types de vulnérabilités (CWE)"""
-    cwe_counts = top_n_series(df_plot["CWE_ID"], n=10, other_label="Autres (CWE)")
-    if len(cwe_counts) > 0:
-        plt.figure()
-        plt.pie(cwe_counts.values, labels=cwe_counts.index, autopct="%1.1f%%", startangle=90)
-        plt.title("Répartition des types de vulnérabilités (CWE) - Top 10")
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_03_diagramme_cwe_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_03_diagramme_cwe(df_plot):
+    """Diagramme circulaire des 10 types de faiblesses (CWE) les plus fréquents."""
+    comptes = top_n_series(cves_uniques(df_plot)["CWE_ID"], n=10, other_label="Autres CWE")
+    if comptes.empty:
+        return None
+    fig, ax = plt.subplots()
+    ax.pie(comptes.values, labels=comptes.index, autopct="%1.1f%%", startangle=90,
+           wedgeprops={"edgecolor": "white"})
+    ax.set_title(f"Types de vulnérabilités (CWE) - Top 10 sur {int(comptes.sum())} CVE")
+    fig.tight_layout()
+    return fig
 
 
-def graphique_4_courbe_epss(df_plot, timestamp):
-    """4) Courbe des scores EPSS (probabilité d'exploitation)"""
-    epss_vals = df_plot["EPSS_Score_Numeric"].dropna().sort_values(ascending=False).reset_index(drop=True)
-    if len(epss_vals) > 0:
-        plt.figure()
-        plt.plot(epss_vals.values)
-        plt.title("Courbe des scores EPSS (tri décroissant)")
-        plt.xlabel("Rang (vulnérabilités triées par EPSS)")
-        plt.ylabel("EPSS")
-        plt.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_04_courbe_epss_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_04_courbe_epss(df_plot):
+    """Scores EPSS triés par ordre décroissant (échelle logarithmique)."""
+    valeurs = cves_uniques(df_plot)["EPSS_Score"].dropna().sort_values(ascending=False).to_numpy()
+    if len(valeurs) == 0:
+        return None
+    nb_au_dessus = int((valeurs >= SEUIL_EPSS_CRITIQUE).sum())
+    fig, ax = plt.subplots()
+    ax.plot(np.arange(1, len(valeurs) + 1), valeurs)
+    ax.axhline(SEUIL_EPSS_CRITIQUE, color="red", linestyle="--",
+               label=f"Seuil EPSS {SEUIL_EPSS_CRITIQUE} ({nb_au_dessus} CVE au-dessus)")
+    ax.set_yscale("log")
+    ax.set(title="Courbe des scores EPSS (tri décroissant)",
+           xlabel="Rang de la CVE", ylabel="Probabilité d'exploitation (échelle log)")
+    ax.legend()
+    fig.tight_layout()
+    return fig
 
 
-def graphique_5_top_editeurs(df_plot, timestamp):
-    """5) Classement des éditeurs les plus affectés"""
-    df_vendors = explode_multi_col(df_plot, "Vendor")
-    vendor_counts = df_vendors["Vendor"].value_counts().head(15)
-    if len(vendor_counts) > 0:
-        plt.figure()
-        plt.barh(vendor_counts.index[::-1], vendor_counts.values[::-1], edgecolor="black")
-        plt.title("Top éditeurs les plus affectés (Top 15)")
-        plt.xlabel("Nombre de CVE")
-        plt.ylabel("Éditeur")
-        plt.grid(True, axis="x", alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_05_top_editeurs_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_05_top_editeurs(df_plot):
+    """Les 15 éditeurs ayant le plus de CVE."""
+    comptes = eclater(cves_uniques(df_plot), "Editeur")["Editeur"].value_counts().head(15)
+    if comptes.empty:
+        return None
+    return _barres_horizontales(comptes, "Éditeurs les plus affectés (Top 15)", "Nombre de CVE", "Éditeur")
 
 
-def graphique_6_top_produits(df_plot, timestamp):
-    """6) Classement des produits les plus affectés"""
-    df_products = explode_multi_col(df_plot, "Product")
-    product_counts = df_products["Product"].value_counts().head(15)
-    if len(product_counts) > 0:
-        plt.figure()
-        plt.barh(product_counts.index[::-1], product_counts.values[::-1], edgecolor="black")
-        plt.title("Top produits les plus affectés (Top 15)")
-        plt.xlabel("Nombre de CVE")
-        plt.ylabel("Produit")
-        plt.grid(True, axis="x", alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_06_top_produits_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_06_top_produits(df_plot):
+    """Les 15 produits ayant le plus de CVE."""
+    comptes = eclater(cves_uniques(df_plot), "Produit")["Produit"].value_counts().head(15)
+    if comptes.empty:
+        return None
+    return _barres_horizontales(comptes, "Produits les plus affectés (Top 15)", "Nombre de CVE", "Produit")
 
 
-def graphique_7_heatmap_correlation(df_plot, timestamp):
-    """7) Heatmap des corrélations entre CVSS et EPSS"""
-    corr_df = df_plot[["CVSS_Score_Numeric", "EPSS_Score_Numeric"]].dropna()
-    if len(corr_df) > 1:
-        corr = corr_df.corr(numeric_only=True)
-        
-        plt.figure()
-        plt.imshow(corr.values, aspect="auto", cmap='coolwarm')
-        plt.xticks(range(len(corr.columns)), corr.columns, rotation=45, ha="right")
-        plt.yticks(range(len(corr.index)), corr.index)
-        plt.title("Heatmap corrélations : CVSS vs EPSS")
-        
-        for i in range(corr.shape[0]):
-            for j in range(corr.shape[1]):
-                plt.text(j, i, f"{corr.values[i, j]:.2f}", ha="center", va="center")
-        
-        plt.colorbar()
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_07_heatmap_correlation_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_07_heatmap_cvss_epss(df_plot):
+    """Heatmap du nombre de CVE par tranche de CVSS et d'EPSS, avec les coefficients de corrélation."""
+    donnees = cves_uniques(df_plot)[["CVSS_Score", "EPSS_Score"]].dropna()
+    if len(donnees) < 2:
+        return None
+
+    tranches_cvss = ["Faible\n0-3.9", "Moyenne\n4-6.9", "Élevée\n7-8.9", "Critique\n9-10"]
+    tranches_epss = ["< 1 %", "1-10 %", "10-20 %", "≥ 20 %"]
+    cvss = pd.cut(donnees["CVSS_Score"], [0, 4, 7, 9, 10.01], right=False, labels=tranches_cvss)
+    epss = pd.cut(donnees["EPSS_Score"], [0, 0.01, 0.1, 0.2, 1.01], right=False, labels=tranches_epss)
+    table = pd.crosstab(epss, cvss, dropna=False).reindex(index=tranches_epss, columns=tranches_cvss,
+                                                          fill_value=0)
+
+    pearson = donnees["CVSS_Score"].corr(donnees["EPSS_Score"])
+    spearman = donnees.rank().corr().iloc[0, 1]  # Spearman = Pearson sur les rangs
+
+    fig, ax = plt.subplots()
+    image = ax.imshow(table.values, cmap="YlOrRd", origin="lower", aspect="auto")
+    ax.set_xticks(range(len(tranches_cvss)), tranches_cvss)
+    ax.set_yticks(range(len(tranches_epss)), tranches_epss)
+    seuil_texte = table.values.max() / 2
+    for i in range(table.shape[0]):
+        for j in range(table.shape[1]):
+            valeur = table.values[i, j]
+            ax.text(j, i, str(valeur), ha="center", va="center",
+                    color="white" if valeur > seuil_texte else "black")
+    fig.colorbar(image, ax=ax, label="Nombre de CVE")
+    ax.set(title=f"CVSS vs EPSS : nombre de CVE par tranche\n"
+                 f"corrélation de Pearson = {pearson:.2f}, de Spearman = {spearman:.2f}",
+           xlabel="Sévérité CVSS", ylabel="Probabilité d'exploitation (EPSS)")
+    fig.tight_layout()
+    return fig
 
 
-def graphique_8_nuage_points(df_plot, timestamp):
-    """8) Nuage de points CVSS vs EPSS"""
-    scatter_df = df_plot[["CVSS_Score_Numeric", "EPSS_Score_Numeric"]].dropna()
-    if len(scatter_df) > 0:
-        plt.figure()
-        plt.scatter(scatter_df["CVSS_Score_Numeric"], scatter_df["EPSS_Score_Numeric"], 
-                   alpha=0.6, edgecolors="none")
-        plt.title("Nuage de points : Score CVSS vs Score EPSS")
-        plt.xlabel("Score CVSS")
-        plt.ylabel("EPSS")
-        plt.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_08_nuage_points_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
-
-def graphique_9_boxplot_editeurs(df_plot, timestamp):
-    """19) Boxplot des scores CVSS par éditeur (top éditeurs)"""
-    df_vendors = explode_multi_col(df_plot[["CVE_ID", "Vendor"]], "Vendor")
-    df_vendors_cvss = df_vendors.merge(
-        df_plot[["CVE_ID", "CVSS_Score_Numeric"]], on="CVE_ID", how="left"
-    ).dropna(subset=["CVSS_Score_Numeric"])
-    
-    if len(df_vendors_cvss) > 0:
-        top_vendors = df_vendors_cvss["Vendor"].value_counts().head(10).index.tolist()
-        box_df = df_vendors_cvss[df_vendors_cvss["Vendor"].isin(top_vendors)]
-        
-        if len(box_df) > 0:
-            data = [box_df[box_df["Vendor"] == v]["CVSS_Score_Numeric"].values for v in top_vendors]
-            
-            plt.figure(figsize=(12, 6))
-            plt.boxplot(data, labels=top_vendors, vert=True, showfliers=True)
-            plt.title("Boxplot des scores CVSS par éditeur (Top 10)")
-            plt.xlabel("Éditeur")
-            plt.ylabel("Score CVSS")
-            plt.xticks(rotation=45, ha="right")
-            plt.grid(True, axis="y", alpha=0.3)
-            plt.tight_layout()
-            plt.savefig(f"donnees_crees/graph_09_boxplot_editeurs_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-            plt.show()
+def graphique_08_nuage_points(df_plot):
+    """Nuage de points CVSS / EPSS, les CVE déclenchant une alerte en rouge."""
+    donnees = cves_uniques(df_plot).dropna(subset=["CVSS_Score", "EPSS_Score"])
+    if donnees.empty:
+        return None
+    critiques = masque_critique(donnees)
+    fig, ax = plt.subplots()
+    ax.scatter(donnees.loc[~critiques, "CVSS_Score"], donnees.loc[~critiques, "EPSS_Score"],
+               alpha=0.5, label="Autres CVE")
+    ax.scatter(donnees.loc[critiques, "CVSS_Score"], donnees.loc[critiques, "EPSS_Score"],
+               alpha=0.8, color="red", label=f"CVE en alerte ({int(critiques.sum())})")
+    ax.axvline(SEUIL_CVSS_CRITIQUE, color="gray", linestyle="--")
+    ax.axhline(SEUIL_EPSS_CRITIQUE, color="gray", linestyle="--")
+    ax.set(title=f"Score CVSS vs score EPSS (critère d'alerte : {CRITERE_ALERTE})",
+           xlabel="Score CVSS", ylabel="EPSS", xlim=(0, 10.2), ylim=(-0.02, 1.02))
+    ax.legend()
+    fig.tight_layout()
+    return fig
 
 
-def graphique_10_versions_affectees(df_plot, timestamp):
-    """10) Versions les plus fréquemment touchées"""
-    df_versions = explode_multi_col(df_plot, "Affected_Versions")
-    ver_counts = df_versions["Affected_Versions"].value_counts().head(20)
-    if len(ver_counts) > 0:
-        plt.figure()
-        plt.barh(ver_counts.index[::-1], ver_counts.values[::-1], edgecolor="black")
-        plt.title("Versions les plus fréquemment touchées (Top 20)")
-        plt.xlabel("Nombre de CVE")
-        plt.ylabel("Version")
-        plt.grid(True, axis="x", alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(f"donnees_crees/graph_10_versions_affectees_{timestamp}.png", dpi=DPI_GRAPHIQUES)
-        plt.show()
+def graphique_09_courbe_cumulative(df_plot):
+    """Nombre cumulé de CVE en fonction de la date de publication des bulletins."""
+    donnees = df_plot.dropna(subset=["Date_Bulletin"]).sort_values("Date_Bulletin")
+    if donnees.empty:
+        return None
+    fig, ax = plt.subplots()
+    premieres = donnees.drop_duplicates("CVE_ID")
+    cumul = premieres.groupby("Date_Bulletin").size().cumsum()
+    ax.step(cumul.index, cumul.values, where="post", linewidth=2, label="Tous bulletins")
+    for type_bulletin, groupe in donnees.groupby("Type_Bulletin"):
+        cumul_type = groupe.drop_duplicates("CVE_ID").groupby("Date_Bulletin").size().cumsum()
+        ax.step(cumul_type.index, cumul_type.values, where="post", linestyle="--",
+                label=f"{type_bulletin}s")
+    ax.set(title="Nombre cumulé de CVE publiés dans les bulletins CERT-FR",
+           xlabel="Date de publication du bulletin", ylabel="Nombre cumulé de CVE")
+    ax.legend()
+    fig.autofmt_xdate()
+    fig.tight_layout()
+    return fig
+
+
+def graphique_10_boxplot_editeurs(df_plot):
+    """Dispersion des scores CVSS pour les 10 éditeurs les plus affectés."""
+    donnees = eclater(cves_uniques(df_plot).dropna(subset=["CVSS_Score"]), "Editeur")
+    if donnees.empty:
+        return None
+    top = donnees["Editeur"].value_counts().head(10).index.tolist()
+    series = [donnees.loc[donnees["Editeur"] == e, "CVSS_Score"].to_numpy() for e in top]
+    fig, ax = plt.subplots(figsize=(12, 6))
+    ax.boxplot(series, tick_labels=top, showfliers=True)
+    ax.axhline(SEUIL_CVSS_CRITIQUE, color="red", linestyle="--", alpha=0.6)
+    ax.set(title="Dispersion des scores CVSS par éditeur (Top 10)", xlabel="Éditeur", ylabel="Score CVSS")
+    ax.tick_params(axis="x", rotation=45)
+    ax.grid(True, axis="y", alpha=0.3)
+    fig.tight_layout()
+    return fig
+
+
+def graphique_11_versions_affectees(df_plot):
+    """Les 20 versions de produits les plus fréquemment touchées."""
+    comptes = eclater(cves_uniques(df_plot), "Versions_Affectees")["Versions_Affectees"]
+    comptes = comptes.value_counts().head(20)
+    if comptes.empty:
+        return None
+    fig = _barres_horizontales(comptes, "Versions les plus fréquemment touchées (Top 20)",
+                               "Nombre de CVE", "Produit et version")
+    fig.set_size_inches(11, 8)
+    fig.tight_layout()
+    return fig
+
+
+def graphique_12_editeurs_par_type(df_plot):
+    """Nombre de CVE par éditeur, en distinguant avis et alertes."""
+    donnees = eclater(df_plot.drop_duplicates(["CVE_ID", "Type_Bulletin"]), "Editeur")
+    if donnees.empty:
+        return None
+    top = eclater(cves_uniques(df_plot), "Editeur")["Editeur"].value_counts().head(12).index
+    table = (pd.crosstab(donnees["Editeur"], donnees["Type_Bulletin"])
+             .reindex(top).fillna(0).iloc[::-1])
+    fig, ax = plt.subplots()
+    gauche = np.zeros(len(table))
+    for type_bulletin, couleur in (("Avis", "#1565c0"), ("Alerte", "#c62828")):
+        if type_bulletin in table.columns:
+            ax.barh(table.index, table[type_bulletin], left=gauche, color=couleur,
+                    edgecolor="black", label=type_bulletin)
+            gauche += table[type_bulletin].to_numpy()
+    ax.set(title="CVE par éditeur et par type de bulletin (Top 12)", xlabel="Nombre de CVE", ylabel="Éditeur")
+    ax.legend()
+    ax.grid(True, axis="x", alpha=0.3)
+    fig.tight_layout()
+    return fig
+
+
+def graphique_13_profil_cwe(df_plot):
+    """CVSS moyen et EPSS moyen pour les 8 types CWE les plus fréquents."""
+    cves = cves_uniques(df_plot).dropna(subset=["CWE_ID"])
+    if cves.empty:
+        return None
+    top = cves["CWE_ID"].value_counts().head(8).index
+    profil = (cves[cves["CWE_ID"].isin(top)]
+              .groupby("CWE_ID")
+              .agg(nb=("CVE_ID", "size"), cvss=("CVSS_Score", "mean"), epss=("EPSS_Score", "mean"))
+              .reindex(top))
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 6), sharey=True)
+    etiquettes = [f"{cwe} (n={nb})" for cwe, nb in zip(profil.index, profil["nb"])]
+    ax1.barh(etiquettes[::-1], profil["cvss"].to_numpy()[::-1], color="#ef6c00", edgecolor="black")
+    ax1.axvline(SEUIL_CVSS_CRITIQUE, color="red", linestyle="--")
+    ax1.set(title="CVSS moyen", xlabel="Score CVSS moyen", xlim=(0, 10))
+    ax2.barh(etiquettes[::-1], profil["epss"].to_numpy()[::-1], color="#6a1b9a", edgecolor="black")
+    ax2.set(title="EPSS moyen", xlabel="Probabilité d'exploitation moyenne")
+    fig.suptitle("Profil des 8 types de vulnérabilités (CWE) les plus fréquents")
+    fig.tight_layout()
+    return fig
+
+
+# Liste ordonnée des graphiques : (nom du fichier, fonction)
+GRAPHIQUES = [
+    ("01_histogramme_cvss", graphique_01_histogramme_cvss),
+    ("02_repartition_severite", graphique_02_repartition_severite),
+    ("03_diagramme_cwe", graphique_03_diagramme_cwe),
+    ("04_courbe_epss", graphique_04_courbe_epss),
+    ("05_top_editeurs", graphique_05_top_editeurs),
+    ("06_top_produits", graphique_06_top_produits),
+    ("07_heatmap_cvss_epss", graphique_07_heatmap_cvss_epss),
+    ("08_nuage_points", graphique_08_nuage_points),
+    ("09_courbe_cumulative", graphique_09_courbe_cumulative),
+    ("10_boxplot_editeurs", graphique_10_boxplot_editeurs),
+    ("11_versions_affectees", graphique_11_versions_affectees),
+    ("12_editeurs_par_type", graphique_12_editeurs_par_type),
+    ("13_profil_cwe", graphique_13_profil_cwe),
+]
 
 
 # ==================== FONCTION PRINCIPALE ====================
 
-def generer_tous_graphiques(df_cve):
+def generer_tous_graphiques(df_cve, dossier=DOSSIER_SORTIE, afficher=False):
     """
-    Génère tous les graphiques d'analyse
-    
-    Paramètre:
-        df_cve (pd.DataFrame): DataFrame contenant les données CVE
-    
+    Génère et sauvegarde tous les graphiques
+
+    Paramètres:
+        df_cve (pd.DataFrame): données consolidées
+        dossier (Path): dossier de sortie (un sous-dossier horodaté y est créé)
+        afficher (bool): si True, affiche les graphiques à la fin (fenêtres matplotlib)
+
     Retour:
-        str: Timestamp utilisé pour nommer les fichiers
+        Path: dossier contenant les PNG
     """
-    print("\n" + "="*80)
-    print("ÉTAPE 5 : Génération de toutes les visualisations")
-    print("="*80)
-    
+    print("\n" + "=" * 80)
+    print("ÉTAPE 5 : Génération des visualisations")
+    print("=" * 80)
+
     configurer_style_graphiques()
-    
     df_plot = preparer_donnees(df_cve)
-    timestamp = datetime.now().strftime(FORMAT_TIMESTAMP)
-    
-    print("\nGénération des graphiques en cours...")
-    
-    try:
-        print("  [1/10] Histogramme CVSS...")
-        graphique_1_histogramme_cvss(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [2/10] Répartition sévérité...")
-        graphique_2_repartition_severite(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [3/10] Diagramme CWE...")
-        graphique_3_diagramme_cwe(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [4/10] Courbe EPSS...")
-        graphique_4_courbe_epss(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [5/10] Top éditeurs...")
-        graphique_5_top_editeurs(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [6/10] Top produits...")
-        graphique_6_top_produits(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [7/10] Heatmap corrélation...")
-        graphique_7_heatmap_correlation(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [8/10] Nuage de points...")
-        graphique_8_nuage_points(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [9/10] Boxplot éditeurs...")
-        graphique_9_boxplot_editeurs(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    try:
-        print("  [10/10] Versions affectées...")
-        graphique_10_versions_affectees(df_plot, timestamp)
-    except Exception as e:
-        print(f"    ⚠ Erreur: {e}")
-    
-    
-    print("\n✓ Tous les graphiques ont été générés et sauvegardés dans 'donnees_crees/'")
-    print("="*80)
-    
-    return timestamp
+    dossier_graphiques = Path(dossier) / "graphiques" / datetime.now().strftime(FORMAT_TIMESTAMP)
+    dossier_graphiques.mkdir(parents=True, exist_ok=True)
+
+    nb_ok = 0
+    for i, (nom, fonction) in enumerate(GRAPHIQUES, 1):
+        prefixe = f"  [{i:>2}/{len(GRAPHIQUES)}] {nom}"
+        try:
+            fig = fonction(df_plot)
+        except Exception as e:  # un graphique en erreur ne doit pas bloquer les autres
+            print(f"{prefixe} ⚠ erreur : {e}")
+            continue
+        if fig is None:
+            print(f"{prefixe} — données insuffisantes, ignoré")
+            continue
+        fig.savefig(dossier_graphiques / f"graph_{nom}.png", dpi=DPI_GRAPHIQUES)
+        nb_ok += 1
+        print(f"{prefixe} ✓")
+        if not afficher:
+            plt.close(fig)
+
+    print(f"\n✓ {nb_ok}/{len(GRAPHIQUES)} graphiques sauvegardés dans : {dossier_graphiques}")
+    if afficher:
+        plt.show()
+
+    return dossier_graphiques
 
 
-def executer_etape_5(df_cve):
-    """
-    Fonction principale qui exécute l'étape 5 complète
-    
-    Paramètre:
-        df_cve (pd.DataFrame): DataFrame avec les données CVE
-    
-    Retour:
-        str: Timestamp utilisé pour nommer les fichiers
-    """
-    return generer_tous_graphiques(df_cve)
+def executer_etape_5(df_cve, afficher=False):
+    """Fonction principale qui exécute l'étape 5 complète (voir generer_tous_graphiques)."""
+    return generer_tous_graphiques(df_cve, afficher=afficher)
 
 
-# Code exécuté si ce module est lancé directement
+# Code exécuté si ce module est lancé directement : graphiques du dernier CSV
 if __name__ == "__main__":
-    print("Test du module visualisation_complete.py")
-    print("Ce module nécessite un DataFrame valide pour fonctionner")
+    executer_etape_5(charger_csv())

@@ -25,6 +25,7 @@ ENV/
 donnees_crees/
 *.csv
 *.png
+!docs/*.png
 *.html
 
 # Fichiers volumineux

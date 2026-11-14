@@ -4,118 +4,116 @@
 # ============================================================================
 # SCRIPT PRINCIPAL : Analyse et Surveillance des Vulnérabilités CVE
 # ============================================================================
-# Ce script orchestre toutes les étapes du projet en important les modules
+# Orchestre les 6 étapes du projet. Exemples :
+#   python main.py                      # exécution complète
+#   python main.py --sans-email         # sans envoi d'email (aperçu HTML généré)
+#   python main.py --limite 5           # test rapide sur 5 bulletins
+#   python main.py --afficher           # ouvre aussi les graphiques à l'écran
 
+import argparse
+import sys
 
+import reseau
 from collecte_rss import executer_etape_1
 from extraction_cve import executer_etape_2
 from enrichissement_cve import executer_etape_3
 from consolidation import executer_etape_4
 from visualisation import executer_etape_5
 from alertes_email import executer_etape_6
+from config import DELAI_REQUETES
+
+
+def lire_arguments(arguments=None):
+    """Définit et lit les options de la ligne de commande."""
+    parser = argparse.ArgumentParser(
+        description="Collecte, enrichit et analyse les CVE des avis et alertes du CERT-FR.")
+    parser.add_argument("--sans-email", action="store_true",
+                        help="ne pas envoyer d'email (l'aperçu HTML est tout de même généré)")
+    parser.add_argument("--limite", type=int, metavar="N",
+                        help="n'analyser que les N premiers bulletins (test rapide)")
+    parser.add_argument("--afficher", action="store_true",
+                        help="afficher les graphiques à l'écran à la fin de l'étape 5")
+    parser.add_argument("--delai", type=float, default=DELAI_REQUETES, metavar="SECONDES",
+                        help=f"délai minimum entre deux requêtes (défaut : {DELAI_REQUETES} s)")
+    parser.add_argument("--sans-cache", action="store_true",
+                        help="ignorer le cache local et tout retélécharger")
+    return parser.parse_args(arguments)
 
 
 def afficher_titre():
-    """
-    Affiche le titre du programme de manière visuelle
-    
-    Fonctionnement:
-        Affiche un bandeau avec le titre et la description du projet
-    """
-    print("\n" + "="*80)
+    """Affiche le bandeau de titre du programme."""
+    print("\n" + "=" * 80)
     print(" " * 15 + "ANALYSE ET SURVEILLANCE DES VULNÉRABILITÉS CVE")
     print(" " * 25 + "CERT-FR - Système Automatisé")
-    print("="*80)
+    print("=" * 80)
 
 
-def afficher_rapport_final(nb_cve_total, nb_cve_critiques, csv_file, graph_file):
-    """
-    Affiche un rapport final récapitulatif de l'analyse
-    
-    Paramètres:
-        nb_cve_total (int): Nombre total de CVE analysés
-        nb_cve_critiques (int): Nombre de CVE critiques détectés
-        csv_file (str): Nom du fichier CSV généré
-        graph_file (str): Nom du fichier graphique généré
-    
-    Fonctionnement:
-        Affiche un résumé structuré de tous les résultats
-    """
-    print("\n" + "="*80)
+def afficher_rapport_final(df_cve, nb_cve_critiques, chemin_csv, dossier_graphiques):
+    """Affiche le récapitulatif de l'exécution."""
+    print("\n" + "=" * 80)
     print("RAPPORT FINAL")
-    print("="*80)
-    print(f"✓ Total de CVE analysés : {nb_cve_total}")
+    print("=" * 80)
+    print(f"✓ Bulletins analysés : {df_cve['ID_ANSSI'].nunique()}")
+    print(f"✓ CVE uniques analysés : {df_cve['CVE_ID'].nunique()} ({len(df_cve)} lignes bulletin × CVE)")
     print(f"✓ CVE critiques détectés : {nb_cve_critiques}")
-    print(f"✓ Données sauvegardées dans : {csv_file}")
-    print(f"✓ Graphiques sauvegardés dans : {graph_file}")
+    print(f"✓ Données sauvegardées dans : {chemin_csv}")
+    print(f"✓ Graphiques sauvegardés dans : {dossier_graphiques}")
     print("\nAnalyse terminée avec succès !")
-    print("="*80 + "\n")
+    print("=" * 80 + "\n")
 
 
-def main():
+def main(arguments=None):
     """
-    Fonction principale qui orchestre toutes les étapes du projet
-    
-    Fonctionnement:
-        1. Affiche le titre
-        2. Exécute séquentiellement chaque étape
-        3. Passe les données d'une étape à l'autre
-        4. Affiche le rapport final
-        5. Gère les erreurs globales
-    
-    Étapes exécutées :
-        Étape 1 : Récupération des flux RSS CERT-FR (avis + alertes)
-        Étape 2 : Extraction des CVE depuis tous les liens trouvés
-        Étape 3 : Enrichissement des CVE (MITRE + EPSS)
-        Étape 4 : Consolidation dans un DataFrame
-        Étape 5 : Génération des visualisations
-        Étape 6 : Envoi des alertes email
+    Exécute séquentiellement les 6 étapes en transmettant les données de l'une à l'autre
+
+    Retour:
+        int: code de sortie (0 = succès)
     """
+    options = lire_arguments(arguments)
+    reseau.definir_delai(options.delai)
+    reseau.definir_lecture_cache(not options.sans_cache)
+
     try:
         afficher_titre()
-        
-        flux_data = executer_etape_1()
-        
-        resultats_extraction = executer_etape_2(flux_data)
-        cve_list = sorted(list(resultats_extraction['tous_cves']))
-        
-        all_cve_data = executer_etape_3(cve_list)
-        
-        df_cve, csv_filename = executer_etape_4(all_cve_data)
-        
-        graph_filename = executer_etape_5(df_cve)
-        
-        nb_critiques = executer_etape_6(df_cve)
-        
-        afficher_rapport_final(
-            nb_cve_total=len(df_cve),
-            nb_cve_critiques=nb_critiques,
-            csv_file=csv_filename,
-            graph_file=graph_filename
-        )
-        
+
+        bulletins = executer_etape_1()
+        if options.limite:
+            bulletins = bulletins[:options.limite]
+            print(f"\n(Mode test : limité aux {len(bulletins)} premiers bulletins)")
+
+        resultats_extraction = executer_etape_2(bulletins)
+        if not resultats_extraction["tous_cves"]:
+            print("\nAucun CVE trouvé dans les bulletins : fin du programme.")
+            return 0
+
+        infos_cve = executer_etape_3(resultats_extraction["tous_cves"])
+
+        df_cve, chemin_csv = executer_etape_4(resultats_extraction["bulletins"], infos_cve)
+
+        dossier_graphiques = executer_etape_5(df_cve, afficher=options.afficher)
+
+        nb_critiques = executer_etape_6(df_cve, envoyer=not options.sans_email)
+
+        afficher_rapport_final(df_cve, nb_critiques, chemin_csv, dossier_graphiques)
+        return 0
+
     except KeyboardInterrupt:
-        # Si l'utilisateur interrompt le programme (Ctrl+C)
-        print("\n\n⚠️  Programme interrompu par l'utilisateur")
-        print("Les données partiellement collectées ont été sauvegardées.")
-        
+        print("\n\n⚠ Programme interrompu par l'utilisateur.")
+        print("Aucun CSV n'a été produit pour cette exécution ; les réponses déjà")
+        print("téléchargées sont en cache et accéléreront la prochaine exécution.")
+        return 130
+
     except Exception as e:
-        # En cas d'erreur critique non gérée
         print("\n\n❌ ERREUR CRITIQUE")
-        print("="*80)
-        print(f"Une erreur inattendue s'est produite : {str(e)}")
+        print("=" * 80)
+        print(f"Une erreur inattendue s'est produite : {e}")
         print("\nVeuillez vérifier :")
         print("  - Votre connexion Internet")
         print("  - La disponibilité des APIs (CERT-FR, MITRE, EPSS)")
         print("  - Les paramètres de configuration dans config.py")
-        print("="*80)
-        
-        # Propage l'exception pour le debugging
+        print("=" * 80)
         raise
 
 
-# Point d'entrée du programme
-# Ce bloc s'exécute uniquement si le script est lancé directement
-# (pas s'il est importé comme module)
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

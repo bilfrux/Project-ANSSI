@@ -1,8 +1,12 @@
 # ============================================================================
 # CONFIGURATION DU PROJET CVE CERT-FR
 # ============================================================================
-# Ce fichier contient toutes les configurations et constantes du projet
-# INSTRUCTIONS : Copiez ce fichier en config.py et remplissez avec vos valeurs
+# INSTRUCTIONS : copiez ce fichier en config.py puis adaptez les valeurs.
+#   cp config.py.example config.py
+# config.py est ignoré par git : vos identifiants ne seront jamais publiés.
+
+import os
+from pathlib import Path
 
 # --- URLS DES APIS ---
 
@@ -12,38 +16,72 @@ RSS_CERT_FR_ALERTES_URL = "https://www.cert.ssi.gouv.fr/alerte/feed/"
 
 MITRE_API_URL = "https://cveawg.mitre.org/api/cve/"
 
+# L'API EPSS accepte plusieurs CVE séparés par des virgules
 EPSS_API_URL = "https://api.first.org/data/v1/epss?cve="
 
 # --- PATTERN REGEX POUR EXTRACTION CVE ---
 # Pattern pour identifier les CVE au format CVE-YYYY-NNNNN
 CVE_PATTERN = r"CVE-\d{4}-\d{4,7}"
 
+# --- ACCÈS RÉSEAU (usage responsable des API, cf. §8 du sujet) ---
+
+DELAI_REQUETES = 2.0          # secondes minimum entre deux requêtes
+TIMEOUT_REQUETES = 20         # secondes avant d'abandonner une requête
+NB_TENTATIVES = 3             # nouvelles tentatives en cas d'erreur réseau / 429 / 5xx
+TAILLE_LOT_EPSS = 100         # nombre de CVE par appel à l'API EPSS
+CACHE_DUREE_HEURES = 24       # durée de validité du cache local des réponses JSON
+USER_AGENT = "Projet-ANSSI-CVE/2.0 (projet etudiant)"
+
+# --- DOSSIERS ---
+
+DOSSIER_PROJET = Path(__file__).resolve().parent
+DOSSIER_SORTIE = DOSSIER_PROJET / "donnees_crees"     # CSV, graphiques, aperçu email
+DOSSIER_CACHE = DOSSIER_SORTIE / "cache"              # réponses JSON mises en cache
+
 # --- SEUILS DE CRITICITÉ ---
+
 SEUIL_CVSS_CRITIQUE = 7.0
 
 SEUIL_EPSS_CRITIQUE = 0.2
 
+# "OU" : CVSS >= seuil OU EPSS >= seuil  (plus large)
+# "ET" : CVSS >= seuil ET EPSS >= seuil  (grave ET probablement exploitée)
+CRITERE_ALERTE = "OU"
+
+# Nombre maximum de CVE détaillés dans un email
+NB_MAX_CVE_EMAIL = 10
+
 # --- CONFIGURATION EMAIL ---
-# IMPORTANT : Remplissez avec vos vraies informations
 
 EMAIL_EXPEDITEUR = "votre.email@gmail.com"
 
-# Pour Gmail, utilisez un "App Password" créé dans les paramètres de sécurité
-EMAIL_PASSWORD = "votre_mot_de_passe_app"
+# Pour Gmail, utilisez un "mot de passe d'application".
+# Recommandé : le définir dans la variable d'environnement ANSSI_EMAIL_PASSWORD
+# plutôt que de l'écrire dans ce fichier.
+EMAIL_PASSWORD = os.environ.get("ANSSI_EMAIL_PASSWORD", "votre_mot_de_passe_app")
 
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 587
 
-# Liste des destinataires pour les alertes
-DESTINATAIRES_ALERTES = [
-    "destinataire1@email.com",
-    # Ajouter d'autres emails ici si nécessaire
-]
+# Abonnés aux alertes et produits surveillés.
+# - Listes vides : l'abonné reçoit toutes les CVE critiques.
+# - Sinon : il ne reçoit que les CVE dont l'éditeur ou le produit contient
+#   l'un des termes indiqués (insensible à la casse).
+ABONNES = {
+    "destinataire1@email.com": {"editeurs": [], "produits": []},
+    # "equipe-web@email.com": {"editeurs": ["Apache", "Microsoft"], "produits": ["Chrome"]},
+}
 
 # --- CONFIGURATION GRAPHIQUES ---
 
 STYLE_GRAPHIQUES = 'seaborn-v0_8-whitegrid'
 
-DPI_GRAPHIQUES = 300
+DPI_GRAPHIQUES = 150
 
-TAILLE_FIGURE = (16, 12)
+TAILLE_FIGURE = (10, 6)
+
+# --- NOMS DE FICHIERS ---
+
+FORMAT_NOM_CSV = "cve_data_{timestamp}.csv"
+
+FORMAT_TIMESTAMP = "%Y%m%d_%H%M%S"

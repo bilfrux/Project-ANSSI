@@ -1,172 +1,113 @@
 # ============================================================================
-# MODULE : EXTRACTION DES CVE DEPUIS UNE ALERTE CERT-FR
+# MODULE : EXTRACTION DES CVE DEPUIS LES BULLETINS CERT-FR
 # ============================================================================
 
-import requests  
-import re  
-from config import CVE_PATTERN  
+import re
+
+from config import CVE_PATTERN, DOSSIER_CACHE
+from reseau import recuperer_json, ErreurReseau
 
 
-def recuperer_alerte_json(url):
+def url_json_bulletin(lien):
+    """Construit l'URL JSON d'un bulletin à partir de son lien HTML (ajout de /json/)."""
+    return lien.rstrip("/") + "/json/"
+
+
+def recuperer_alerte_json(url, identifiant=None):
     """
-    Récupère les données JSON d'une alerte CERT-FR
-    
-    Paramètre:
-        url (str): URL de l'API JSON de l'alerte CERT-FR
-    
+    Récupère les données JSON d'un avis ou d'une alerte CERT-FR
+
+    Paramètres:
+        url (str): URL JSON du bulletin
+        identifiant (str | None): identifiant ANSSI, utilisé pour nommer le fichier de cache
+
     Retour:
-        dict: Dictionnaire Python contenant les données de l'alerte
+        dict: données du bulletin
+
+    Lève:
+        ErreurReseau: si le bulletin est inaccessible
     """
-    response = requests.get(url)
-    data = response.json()
-    
-    return data
+    fichier_cache = DOSSIER_CACHE / "bulletins" / f"{identifiant}.json" if identifiant else None
+    return recuperer_json(url, fichier_cache)
 
 
 def extraire_cve_directs(data):
     """
-    Extrait les CVE directement depuis la clé "cves" du JSON
-    
-    Paramètre:
-        data (dict): Dictionnaire contenant les données de l'alerte
-    
+    Extrait les CVE listés dans la clé "cves" du JSON
+
     Retour:
-        list: Liste des CVE référencés (dictionnaires avec "name" et "url")
+        list[str]: identifiants CVE (la clé contient des dictionnaires {"name", "url"})
     """
-    ref_cves = list(data.get("cves", []))
-    
-    return ref_cves
+    return [c["name"] for c in data.get("cves", []) or [] if isinstance(c, dict) and c.get("name")]
 
 
 def extraire_cve_regex(data, pattern=CVE_PATTERN):
     """
-    Extrait les CVE en utilisant une expression régulière
-    
-    Paramètres:
-        data (dict): Dictionnaire contenant les données de l'alerte
-        pattern (str): Expression régulière pour identifier les CVE
-    
+    Extrait les CVE mentionnés n'importe où dans le bulletin à l'aide d'une regex
+
     Retour:
-        list: Liste des identifiants CVE uniques trouvés
+        list[str]: identifiants CVE uniques triés
     """
-    cve_list = list(set(re.findall(pattern, str(data))))
-    cve_list.sort()
-    
-    return cve_list
+    return sorted(set(re.findall(pattern, str(data))))
 
 
-def afficher_cve_extraits(ref_cves, cve_list, url):
-    """
-    Affiche les CVE extraits de manière formatée
-    
-    Paramètres:
-        ref_cves (list): CVE référencés directement
-        cve_list (list): CVE extraits par regex
-        url (str): URL de l'alerte/avis analysé
-    """
-    print("\n" + "-"*80)
-    print(f"Analyse de : {url}")
-    print("-"*80)
-    
-    print(f"CVE référencés dans l'alerte : {len(ref_cves)} CVE trouvés")
-    if ref_cves:
-        print("Liste des CVE :", ref_cves)
-    
-    print(f"\nCVE extraits par regex : {len(cve_list)} CVE uniques")
-    if cve_list:
-        print("Liste des CVE :", cve_list)
+def extraire_cve_bulletin(data):
+    """Union des CVE de la clé "cves" et de ceux trouvés par la regex, sans doublon."""
+    return sorted(set(extraire_cve_directs(data)) | set(extraire_cve_regex(data)))
 
 
-def extraire_cve_depuis_flux_rss(url):
+def executer_etape_2(bulletins):
     """
-    Fonction principale qui exécute l'étape 2 complète
-    
+    Extrait les CVE de chaque bulletin
+
     Paramètre:
-        url (str): URL de l'alerte à analyser
-    
-    Retour:
-        tuple: (data, ref_cves, cve_list)
-            - data: Dictionnaire JSON de l'alerte
-            - ref_cves: CVE référencés directement
-            - cve_list: CVE extraits par regex
-    """
-    try:
-        data = recuperer_alerte_json(url)
-        
-        ref_cves = extraire_cve_directs(data)
-        cve_list = extraire_cve_regex(data)
-        
-        afficher_cve_extraits(ref_cves, cve_list, url)
-        
-        return data, ref_cves, cve_list
-    
-    except Exception as e:
-        print(f"Erreur lors de l'analyse de {url}: {e}")
-        return None, [], []
+        bulletins (list[dict]): bulletins produits par l'étape 1
 
-
-def executer_etape_2(flux_data):
-    """
-    Extrait les CVE depuis toutes les entrées du flux RSS
-    
-    Paramètre:
-        flux_data (dict ou list): Données du flux RSS (dict avec 'toutes_entrees' ou liste d'entrées)
-    
     Retour:
-        dict: Dictionnaire contenant :
-            - 'resultats': liste de tuples (url, data, ref_cves, cve_list)
-            - 'tous_cves': ensemble de tous les CVE uniques trouvés
-            - 'nb_alertes_analysees': nombre d'alertes analysées
+        dict:
+            - 'bulletins' : bulletins enrichis d'une clé "CVE" (liste des CVE du bulletin)
+            - 'tous_cves' : liste triée des CVE uniques
+            - 'nb_bulletins_analyses' : nombre de bulletins lus avec succès
     """
-    print("\n" + "="*80)
-    print("ÉTAPE 2 : Extraction des CVE depuis toutes les alertes CERT-FR")
-    print("="*80)
-    
-    if isinstance(flux_data, dict):
-        entrees = flux_data.get('toutes_entrees', [])
-    else:
-        entrees = flux_data
-    
+    print("\n" + "=" * 80)
+    print("ÉTAPE 2 : Extraction des CVE depuis les bulletins CERT-FR")
+    print("=" * 80)
+
     resultats = []
     tous_cves = set()
-    nb_alertes_analysees = 0
-    
-    for entry in entrees:
-        url_html = entry.link
-        
-        if '/avis/' in url_html:
-            url_json = url_html.rstrip('/') + '/json/'
-        elif '/alerte/' in url_html:
-            url_json = url_html.rstrip('/') + '/json/'
-        else:
-            print(f"Format d'URL non reconnu : {url_html}")
+    nb_ok = 0
+
+    for i, bulletin in enumerate(bulletins, 1):
+        url_json = url_json_bulletin(bulletin["Lien_Bulletin"])
+        try:
+            data = recuperer_alerte_json(url_json, bulletin["ID_ANSSI"])
+        except ErreurReseau as e:
+            print(f"[{i}/{len(bulletins)}] ⚠ {bulletin['ID_ANSSI']} ignoré : {e}")
             continue
-        
-        data, ref_cves, cve_list = extraire_cve_depuis_flux_rss(url_json)
-        
-        if data:
-            nb_alertes_analysees += 1
-            resultats.append((url_json, data, ref_cves, cve_list))
-            
-            tous_cves.update(cve_list)
-    
-    print("\n" + "="*80)
-    print(f"RÉSUMÉ DE L'EXTRACTION")
-    print("="*80)
-    print(f"Alertes analysées : {nb_alertes_analysees}")
+
+        cves = extraire_cve_bulletin(data)
+        nb_ok += 1
+        tous_cves.update(cves)
+        resultats.append({**bulletin, "CVE": cves})
+        print(f"[{i}/{len(bulletins)}] {bulletin['ID_ANSSI']:<24} {len(cves):>4} CVE")
+
+    print("\n" + "=" * 80)
+    print("RÉSUMÉ DE L'EXTRACTION")
+    print("=" * 80)
+    print(f"Bulletins analysés : {nb_ok}/{len(bulletins)}")
     print(f"CVE uniques trouvés : {len(tous_cves)}")
-    print(f"Liste des CVE : {sorted(list(tous_cves))}")
-    
+
     return {
-        'resultats': resultats,
-        'tous_cves': tous_cves,
-        'nb_alertes_analysees': nb_alertes_analysees
+        "bulletins": resultats,
+        "tous_cves": sorted(tous_cves),
+        "nb_bulletins_analyses": nb_ok,
     }
 
 
 # Code exécuté si ce module est lancé directement (pour tests)
 if __name__ == "__main__":
-    print("Test du module extraction_cve.py")
-    # Pour tester, utiliser une URL spécifique :
-    # executer_etape_2("https://www.cert.ssi.gouv.fr/alerte/CERTFR-2024-ALE-001/json/")
-    print("Pour tester l'extraction complète, utilisez : python test_extraction_complete.py")
+    # Exemple du sujet : une alerte connue
+    url = "https://www.cert.ssi.gouv.fr/alerte/CERTFR-2024-ALE-001/json/"
+    data = recuperer_alerte_json(url, "CERTFR-2024-ALE-001")
+    print("CVE référencés dans la clé 'cves' :", extraire_cve_directs(data))
+    print("CVE trouvés par regex :", extraire_cve_regex(data))
